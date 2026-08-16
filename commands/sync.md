@@ -46,8 +46,10 @@ The tag store is the tool's **own data** (written on tag), fully separate from t
 2. **List session titles** (titles only, no content):
    - Sub-project chosen → `node <script> --list --tag <name>`
    - Root chosen → `node <script> --list` (defaults to cwd archive; that's the root in workstation mode) or `--project <path>`
-   Output: `会话ID | 标签 | 来源端 | 时间 | 大小 | 标题`, sorted by time desc.
-   - Source markers: `happy` = happy hosted / `vscode` = VSCode extension / `other` = other.
+   Output: `会话ID | 标签 | 来源端 | 时间 | 大小 | 标题`, sorted by last-message time desc.
+   - **Always show the source marker**: `vscode` = VSCode extension / `happy` = happy hosted / `cli` = local terminal CLI / `other` = other.
+   - **Time**: the script outputs the **last message's timestamp, already converted to local timezone** (auto-detected from the system, not UTC). Present it as-is; don't truncate or reorder columns.
+   - **Present verbatim**: show the full columns (session ID / tag / source / time / size / title) to the user before asking them to pick — never drop the source column or rewrap into an incomplete list.
    - Supports both cross-end (happy ← → vscode) and same-end inheritance.
 
 3. **User picks**: a session ID (UUID) or a list index number.
@@ -58,7 +60,7 @@ The tag store is the tool's **own data** (written on tag), fully separate from t
    - **Archive auto-resolved**: the script looks up the tag store to locate the session's archive — no manual `--project` needed.
    - Keep most recent context; do not read the whole file. Only batch `--last 200` if the user explicitly asks.
 
-5. **Seamless continuation**: confirm "已同步会话 <会话ID>（来源：happy/vscode，属于 <项目>，共 N 条消息）", summarize prior progress and project state, and continue in a "picking up where we left off" tone. Verify project file state with tools if needed.
+5. **Seamless continuation**: confirm "已同步会话 <会话ID>（来源：happy/vscode/cli，属于 <项目>，共 N 条消息）", summarize prior progress and project state, and continue in a "picking up where we left off" tone. Verify project file state with tools if needed.
 
 ## Hard constraints
 

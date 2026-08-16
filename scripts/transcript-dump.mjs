@@ -82,12 +82,13 @@ function isListTitleCandidate(entry) {
   return entry.type === "user" && entry.message?.role === "user" && !entry.isSidechain && entry.message.content != null;
 }
 
-// 判断会话来源端：happy 托管 / VSCode 扩展 / 其他（终端 CLI）
+// 判断会话来源端：happy 托管 / VSCode 扩展 / 本地命令行终端 / 其他
 function sessionSource(entries) {
   for (const entry of entries) {
     if (entry.entrypoint === "claude-vscode") return "vscode";
-    if (entry.entrypoint === "remote_mobile" || entry.entrypoint === "mobile") return "happy";
-    if (entry.entrypoint === "cli" || entry.entrypoint === "remote_cli") return "happy";
+    if (entry.entrypoint === "remote_mobile" || entry.entrypoint === "remote_cli" || entry.entrypoint === "mobile") return "happy";
+    if (entry.entrypoint === "cli") return "cli";
+    if (entry.entrypoint === "sdk-cli") return "other";
     if (entry.entrypoint) return "other";
   }
   return "unknown";
@@ -125,10 +126,11 @@ async function listSessions(projectDir, tagFilter) {
   for (const f of files) {
     const sessionId = f.replace(".jsonl", "");
     const st = await stat(join(projectDir, f));
-    rows.push({ sessionId, tag: tags[sessionId]?.project || "", size: st.size, mtime: st.mtime });
+    const { source, label, lastTs } = await readSessionInfo(projectDir, sessionId);
+    rows.push({ sessionId, tag: tags[sessionId]?.project || "", size: st.size, mtime: st.mtime, source, label, lastTs });
   }
-  rows.sort((a, b) => b.mtime - a.mtime);
-  await printRows(rows, projectDir);
+  rows.sort((a, b) => (b.lastTs ?? b.mtime) - (a.lastTs ?? a.mtime));
+  printRows(rows);
 }
 
 /** 按项目标签列出会话：从标签库取该项目的所有会话，跨存档目录读取标题。 */
@@ -143,47 +145,58 @@ async function listTaggedSessions(tagName, tags) {
     const dir = resolveProjectDir(t.dir);
     try {
       const st = await stat(join(dir, `${sessionId}.jsonl`));
-      rows.push({ sessionId, tag: t.project, size: st.size, mtime: st.mtime, projectDir: dir });
+      const { source, label, lastTs } = await readSessionInfo(dir, sessionId);
+      rows.push({ sessionId, tag: t.project, size: st.size, mtime: st.mtime, source, label, lastTs });
     } catch {
-      rows.push({ sessionId, tag: t.project, size: 0, mtime: new Date(0), projectDir: dir, missing: true });
+      rows.push({ sessionId, tag: t.project, size: 0, mtime: new Date(0), source: "?", label: "(存档文件缺失)", missing: true });
     }
   }
-  rows.sort((a, b) => b.mtime - a.mtime);
-  await printRows(rows, null);
+  rows.sort((a, b) => (b.lastTs ?? b.mtime) - (a.lastTs ?? a.mtime));
+  printRows(rows);
 }
 
-async function printRows(rows, defaultProjectDir) {
+function printRows(rows) {
   for (const r of rows) {
     if (r.missing) {
       console.log(`${r.sessionId}\t[${r.tag}]\t?\t?\t?KB\t(存档文件缺失)`);
       continue;
     }
-    const dir = r.projectDir || defaultProjectDir;
-    const { source, label } = await firstUserPrompt(dir, r.sessionId);
     const tag = r.tag ? `[${r.tag}]` : "[根]";
-    console.log(`${r.sessionId}\t${tag}\t${source}\t${r.mtime.toISOString().slice(0, 16)}\t${(r.size / 1024).toFixed(0)}KB\t${label}`);
+    const time = r.lastTs ? formatLocalTime(r.lastTs) : formatLocalTime(r.mtime);
+    console.log(`${r.sessionId}\t${tag}\t${r.source}\t${time}\t${(r.size / 1024).toFixed(0)}KB\t${r.label}`);
   }
 }
 
-async function firstUserPrompt(projectDir, sessionId) {
+/** 读取会话信息：来源端 + 首条用户消息标题 + 最后一条对话时间。只读一次文件。 */
+async function readSessionInfo(projectDir, sessionId) {
   try {
     const file = join(projectDir, `${sessionId}.jsonl`);
     const raw = await readFile(file, "utf-8");
-    const entries = [];
+    const entrypoints = new Set();
+    let label = "(空)", lastTs = null;
     for (const line of raw.split("\n")) {
       if (!line.trim()) continue;
-      try { entries.push(JSON.parse(line)); } catch {}
-    }
-    const source = sessionSource(entries);
-    for (const entry of entries) {
-      if (isListTitleCandidate(entry)) {
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (entry.entrypoint) entrypoints.add(entry.entrypoint);
+      if (label === "(空)" && isListTitleCandidate(entry)) {
         const t = cleanTitle(textOf(entry.message));
-        return { source, label: (t || "(无文字消息)").slice(0, 50) };
+        if (t) label = t.slice(0, 50);
       }
+      const isConv = entry.type === "assistant" || isRealUserMessage(entry);
+      if (isConv && entry.timestamp && (!lastTs || entry.timestamp > lastTs)) lastTs = entry.timestamp;
     }
-    return { source, label: "(空)" };
-  } catch {}
-  return { source: "unknown", label: "(空)" };
+    const source = sessionSource([...entrypoints].map((ep) => ({ entrypoint: ep })));
+    return { source, label, lastTs: lastTs ? new Date(lastTs) : null };
+  } catch {
+    return { source: "unknown", label: "(空)", lastTs: null };
+  }
+}
+
+/** 本地时区时间（自动检测系统所在时区），如 2026-08-16 19:01 */
+function formatLocalTime(d) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 async function parseMessages(projectDir, sessionId, maxChars, lastN) {
@@ -210,18 +223,24 @@ async function parseMessages(projectDir, sessionId, maxChars, lastN) {
 async function meta(projectDir, sessionId) {
   const file = join(projectDir, `${sessionId}.jsonl`);
   const raw = await readFile(file, "utf-8");
-  let mtime, size = raw.length, userCount = 0, assistantCount = 0;
+  let size = raw.length, userCount = 0, assistantCount = 0, lastTs = null;
   const st = await stat(file);
-  mtime = st.mtime.toISOString();
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
     try {
       const e = JSON.parse(line);
       if (e.type === "user" && isRealUserMessage(e)) userCount++;
       if (e.type === "assistant") assistantCount++;
+      if ((e.type === "assistant" || isRealUserMessage(e)) && e.timestamp && (!lastTs || e.timestamp > lastTs)) lastTs = e.timestamp;
     } catch {}
   }
-  console.log(JSON.stringify({ sessionId, mtime, size, userCount, assistantCount }, null, 2));
+  console.log(JSON.stringify({
+    sessionId,
+    mtime: st.mtime.toISOString(),
+    lastMessageTime: lastTs ? new Date(lastTs).toISOString() : null,
+    lastMessageTimeLocal: lastTs ? formatLocalTime(new Date(lastTs)) : null,
+    size, userCount, assistantCount
+  }, null, 2));
 }
 
 function parseArgs(args) {
