@@ -1,6 +1,6 @@
 {
   "name": "claude-code-sync",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Claude Code 多端会话同步 — /同步 /sync 命令，把历史会话无缝续接到当前对话",
   "private": true,
   "license": "MIT",
