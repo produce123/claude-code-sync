@@ -16,12 +16,17 @@ In the steps below, `<script>` refers to the transcript-dump path; `<tag-script>
 
 When Claude Code is launched from the workstation root, **every session is written into the root project's archive** (`~/.claude/projects/<sanitized-root>/`). "Entering a sub-project" is only a conceptual switch; the physical cwd never changes, so cwd-based archiving can't tell which sub-project a session belongs to.
 
-Solution: **tag-based archiving**. Per the workspace convention, saying "enter <project>" tags the current session (`tag-session.mjs --set <name>`, writes `~/.claude/sync-tags.json`). `/sync` then archives sessions by tag:
+Solution: **tag-based archiving**, with two coexisting tag sources. `/sync` groups sessions by tag:
+
+- **Auto-classified (default)**: when a session ends, the SessionEnd hook (`hooks/hooks.json` → `scripts/on-session-end.mjs` → `scripts/tag-session.mjs --auto`) inspects the session content to detect "which sub-project it mainly works on" (path evidence weight 2, name-mention weight 1 — see `scripts/classify-session.mjs`) and tags it automatically. Only chit-chat or work touching no sub-project falls back to the root tag.
+- **Manual (takes precedence)**: saying "enter <project>" still runs `tag-session.mjs --set <name>`, marking `manual: true`, which is **never overwritten by auto-classification** (explicit user intent wins).
+
+Grouping rules:
 
 - Tagged sessions → belong to their sub-project
-- Untagged/old sessions → belong to "workspace root / untagged"
+- Untagged (auto-classified as root) → belong to "workspace root"
 
-The tag store is the tool's **own data** (written on tag), fully separate from the read-only session archives.
+The tag store is the tool's **own data** (`~/.claude/sync-tags.json`), fully separate from the read-only session archives. To re-classify history use `tag-session.mjs --retag [--dry-run]` (rescan all sessions in the root archive, skipping manual tags).
 
 ## Scope
 
@@ -38,9 +43,10 @@ The tag store is the tool's **own data** (written on tag), fully separate from t
    ```
    node <tag-script> --projects
    ```
-   Lists tagged sub-projects. Present the selectable scopes:
+   Lists tagged sub-projects (tags are maintained by the session-end auto-classifier plus manual "enter project" tags).
+   Present the selectable scopes:
    - Each sub-project (`snake-game` / `Inkos` / `claude-code-sync` …, from the tag store)
-   - "Workspace root" = all sessions (including untagged old ones)
+   - "Workspace root" = all sessions (including untagged / auto-rooted old ones)
    Ask which one. If the tag store is empty, skip the prompt and go straight to step 2 listing the current project's archive.
 
 2. **List session titles** (titles only, no content):
@@ -65,7 +71,7 @@ The tag store is the tool's **own data** (written on tag), fully separate from t
 ## Hard constraints
 
 - **Read-only rule unchanged**: never write/modify/delete any jsonl under `~/.claude/projects/`, and never touch anything under `~/.happy/` (sessions.json, keys, logs).
-- **Tag-store exception**: `~/.claude/sync-tags.json` is the tool's **own data**; only `tag-session.mjs --set` writes it. Apart from that, this command persists nothing.
+- **Tag-store exception**: `~/.claude/sync-tags.json` is the tool's **own data**; only `tag-session.mjs --set` / `--auto` / `--retag` write it (the SessionEnd auto-classifier goes through `--auto`, same script). Apart from that, this command persists nothing.
 - The result is "this conversation gains full historical context", not a modification of the original archive.
 - Never expose encrypted keys or sensitive metadata from happy archives.
 - **Token awareness**: never read session content during listing unless asked; default to truncation when reading.

@@ -11,15 +11,23 @@
  * 绝不写入/修改/删除 ~/.claude/projects/ 下任何 jsonl，也绝不改动 ~/.happy/。
  *
  * 用法：
- *   node tag-session.mjs --set <项目名>                       # 给当前会话打标签
- *   node tag-session.mjs --set <项目名> --session <会话ID>     # 给指定会话打标签
+ *   node tag-session.mjs --set <项目名>                       # 手动给当前会话打标签（manual=true，优先于自动）
+ *   node tag-session.mjs --set <项目名> --session <会话ID>     # 手动给指定会话打标签
  *   node tag-session.mjs --set <项目名> --session <ID> --dir <路径>  # 同时指定存档所在项目路径
+ *   node tag-session.mjs --clear [--session <会话ID>]         # 清除标签（交给会话结束时的自动分类）
+ *   node tag-session.mjs --auto [--session <会话ID>] [--file <jsonl路径>] [--root <工作区根>]
+ *                                                              # 按内容自动分类并打标签（跳过手动标签）
+ *   node tag-session.mjs --retag [--dry-run] [--root <工作区根>] # 重排根存档全部会话（跳过手动标签）
  *   node tag-session.mjs --list [--project <项目名>]          # 列出标签（可按项目过滤）
  *   node tag-session.mjs --projects                           # 列出已打标签的项目（含计数）
+ *
+ * 自动分类：由 classify-session.mjs 按会话内容识别「主要作用于哪个子项目」，
+ * 与 --set 的手动标签并存；手动标签（manual=true）永远不被 --auto / --retag 覆盖。
  */
 import { readFile, writeFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { classifySession } from "./classify-session.mjs";
 
 /** 标签库路径：~/.claude/sync-tags.json（工具自有数据） */
 export function tagsPath() {
@@ -87,12 +95,146 @@ function parseArgs(args) {
     const i = args.indexOf(name);
     return i > -1 ? args[i + 1] : undefined;
   };
-  return { set: get("--set"), session: get("--session"), dir: get("--dir"), project: get("--project"), list: args.includes("--list"), projects: args.includes("--projects") };
+  return {
+    set: get("--set"),
+    session: get("--session"),
+    dir: get("--dir"),
+    file: get("--file"),
+    project: get("--project"),
+    root: get("--root"),
+    list: args.includes("--list"),
+    projects: args.includes("--projects"),
+    auto: args.includes("--auto"),
+    retag: args.includes("--retag"),
+    clear: args.includes("--clear"),
+    dryRun: args.includes("--dry-run"),
+  };
+}
+
+/** 读取 stdin（SessionEnd 钩子会通过 stdin 传入 JSON：session_id / transcript_path / cwd）。TTY 下不读。 */
+function readStdin() {
+  return new Promise((resolve) => {
+    if (process.stdin.isTTY) return resolve("");
+    let data = "";
+    process.stdin.setEncoding("utf-8");
+    process.stdin.on("data", (c) => (data += c));
+    process.stdin.on("end", () => resolve(data));
+    process.stdin.on("error", () => resolve(""));
+  });
+}
+
+/**
+ * --auto：按内容自动分类并打标签（用于 SessionEnd 钩子 / 单会话补标）。
+ * 会话 ID 优先级：--session 参数 > CLAUDE_CODE_SESSION_ID > stdin(session_id) > 存档最新。
+ * 存档路径优先级：--file 参数 > stdin(transcript_path) > 自动定位。
+ * 已手动打标签（manual=true）的会话跳过，不覆盖用户明确意图。
+ */
+async function autoTag({ session: sessionArg, file: fileArg, root }) {
+  const workspaceRoot = root || process.cwd();
+
+  let sessionId = sessionArg || process.env.CLAUDE_CODE_SESSION_ID;
+  let stdinJson = {};
+  if (!sessionId && !fileArg) {
+    const raw = await readStdin();
+    try {
+      stdinJson = JSON.parse(raw || "{}");
+    } catch {}
+  }
+  sessionId = sessionId || stdinJson.session_id;
+  const transcriptPath = fileArg || stdinJson.transcript_path;
+
+  if (!sessionId) {
+    sessionId = await findCurrentSessionId();
+  }
+  if (!sessionId || !transcriptPath) {
+    console.error("无法确定会话 ID 或存档路径。可用 --session <会话ID> --file <jsonl路径> 显式指定。");
+    process.exit(1);
+  }
+
+  const tags = await loadTags();
+  const existing = tags[sessionId];
+  if (existing && existing.manual !== false) {
+    console.log(`已手动打标签（${existing.project}），自动分类跳过。`);
+    return;
+  }
+
+  const known = [...new Set(Object.values(tags).map((t) => t.project).filter(Boolean))];
+  let project;
+  try {
+    project = await classifySession(transcriptPath, workspaceRoot, known);
+  } catch (e) {
+    console.error(`自动分类失败（${transcriptPath}）：${e.message}`);
+    process.exit(1);
+  }
+
+  if (project === "root") {
+    if (existing) delete tags[sessionId]; // 归根即不标，/同步 自然归入「根项目」
+    console.log(`会话 ${sessionId} → [根]（自动分类，无子项目证据）`);
+  } else {
+    tags[sessionId] = { project, dir: sanitizeCwd(workspaceRoot), updatedAt: new Date().toISOString(), manual: false, auto: true };
+    console.log(`已自动打标签：会话 ${sessionId} → 项目「${project}」`);
+  }
+  await saveTags(tags);
+}
+
+/**
+ * --retag：重排根存档全部会话 —— 逐个按内容自动分类并打标签。
+ * 跳过手动标签（manual=true）；--dry-run 只预览不写。
+ */
+async function retagAll({ dryRun, root }) {
+  const workspaceRoot = root || process.cwd();
+  const archiveDir = join(homedir(), ".claude", "projects", sanitizeCwd(workspaceRoot));
+  let files;
+  try {
+    files = (await readdir(archiveDir)).filter((f) => f.endsWith(".jsonl"));
+  } catch {
+    console.error(`根存档不存在：${archiveDir}`);
+    process.exit(1);
+  }
+
+  const tags = await loadTags();
+  const known = [...new Set(Object.values(tags).map((t) => t.project).filter(Boolean))];
+  const changed = [];
+  files.sort();
+
+  for (const f of files) {
+    const sessionId = f.replace(".jsonl", "");
+    const existing = tags[sessionId];
+    if (existing && existing.manual !== false) {
+      console.log(`⏭ 跳过（手动标签）: ${sessionId} → ${existing.project}`);
+      continue;
+    }
+    let project;
+    try {
+      project = await classifySession(join(archiveDir, f), workspaceRoot, known);
+    } catch (e) {
+      console.error(`✗ 分类失败 ${sessionId}: ${e.message}`);
+      continue;
+    }
+    const oldTag = existing ? existing.project : "（未标记）";
+    if (project === "root") {
+      if (existing) {
+        delete tags[sessionId];
+        changed.push(`${sessionId}: ${oldTag} → [根]`);
+      } else {
+        console.log(`— ${sessionId} → [根]（无变化）`);
+      }
+    } else if (existing?.project === project) {
+      console.log(`— ${sessionId} → ${project}（无变化）`);
+    } else {
+      tags[sessionId] = { project, dir: sanitizeCwd(workspaceRoot), updatedAt: new Date().toISOString(), manual: false, auto: true };
+      changed.push(`${sessionId}: ${oldTag} → ${project}`);
+    }
+  }
+
+  if (!dryRun && changed.length) await saveTags(tags);
+  console.log(`\n${dryRun ? "[dry-run] " : ""}完成。变更 ${changed.length} 个会话：`);
+  for (const c of changed) console.log(`  ${c}`);
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  const { set, session, dir, project, list, projects } = parseArgs(args);
+  const { set, session, dir, file, project, root, list, projects, auto, retag, clear, dryRun } = parseArgs(args);
 
   if (set) {
     const sessionId = session || (await findCurrentSessionId());
@@ -104,10 +246,35 @@ async function main() {
     // 工作站模式下 cwd 常与会话实际存档不一致（都混存在根项目），必须自动定位。
     const archiveDir = dir || (await findSessionArchive(sessionId)) || process.cwd();
     const tags = await loadTags();
-    tags[sessionId] = { project: set, dir: archiveDir, updatedAt: new Date().toISOString() };
+    tags[sessionId] = { project: set, dir: archiveDir, updatedAt: new Date().toISOString(), manual: true };
     await saveTags(tags);
-    console.log(`已打标签：会话 ${sessionId} → 项目「${set}」（存档目录：${archiveDir}）`);
+    console.log(`已手动打标签：会话 ${sessionId} → 项目「${set}」（存档目录：${archiveDir}）`);
     return;
+  }
+
+  if (clear) {
+    const sessionId = session || (await findCurrentSessionId());
+    if (!sessionId) {
+      console.error("无法确定当前会话 ID。可用 --session <会话ID> 显式指定。");
+      process.exit(1);
+    }
+    const tags = await loadTags();
+    if (tags[sessionId]) {
+      delete tags[sessionId];
+      await saveTags(tags);
+      console.log(`已清除标签：会话 ${sessionId}（会话结束时自动分类将按内容重新判定）`);
+    } else {
+      console.log(`会话 ${sessionId} 本就无标签。`);
+    }
+    return;
+  }
+
+  if (auto) {
+    return await autoTag({ session, file, root });
+  }
+
+  if (retag) {
+    return await retagAll({ dryRun, root });
   }
 
   if (projects) {
@@ -135,7 +302,7 @@ async function main() {
     return;
   }
 
-  console.error("用法: node tag-session.mjs --set <项目名> [--session <ID>] [--dir <路径>] | --list [--project <项目名>] | --projects");
+  console.error("用法: node tag-session.mjs --set <项目名> [--session <ID>] [--dir <路径>] | --clear [--session <ID>] | --auto [--session <ID>] [--file <jsonl>] [--root <根>] | --retag [--dry-run] [--root <根>] | --list [--project <项目名>] | --projects");
   process.exit(1);
 }
 
