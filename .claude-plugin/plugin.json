@@ -3,7 +3,7 @@
   "description": "多端会话同步 — 把历史 Claude Code 会话（happy/VSCode/CLI）无缝续接到当前对话，支持跨端继承",
   "version": "0.3.0",
   "author": {
-    "name": "produce"
+    "name": "produce123"
   },
   "license": "MIT",
   "keywords": ["claude-code", "sync", "session", "transcript", "happy"]

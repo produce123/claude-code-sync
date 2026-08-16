@@ -113,17 +113,21 @@ Claude Code 每次对话都会把完整消息流追加写入一个文件：
 ### 方式 A：作为插件安装（推荐）
 
 ```bash
-# 从 GitHub marketplace 安装（发布后）
-/plugin marketplace add produce/claude-code-sync
+# 从 GitHub marketplace 安装
+/plugin marketplace add produce123/claude-code-sync
 /plugin install claude-code-sync@claude-code-sync
 ```
 
-### 方式 B：本地目录安装（开发 / 未发布时）
+或手动：`claude plugin marketplace add https://github.com/produce123/claude-code-sync --scope user` + `claude plugin install claude-code-sync@claude-code-sync --scope user`
+
+### 方式 B：本地目录安装（开发 / 改源码时）
 
 ```bash
 claude plugin marketplace add "C:/你的路径/claude-code-sync" --scope user
 claude plugin install claude-code-sync@claude-code-sync --scope user
 ```
+
+> 💡 已发布的 `marketplace.json` 里 `source` 指向 GitHub。想纯本地安装（改源码、断网开发）时，临时把 `source` 改回 `"./."` 再安装即可。
 
 > ⚠️ 本地安装是**复制到缓存**（`~/.claude/plugins/cache/`），改了源码需重装刷新：
 > ```bash
@@ -226,7 +230,7 @@ claude-code-sync/
 
 - **v0.3（当前）**：本机会话继承 —— 读取本机 `~/.claude/projects/` 缓存，跨端（happy/VSCode/CLI）与同端继承；工作站标签**按内容自动分类**（SessionEnd 钩子），手动标签优先。
 - **v2（规划）**：跨机器 / 远端同步 —— 从 happy 托管拉取远端会话，需网络服务。
-- **发布待办**：`marketplace.json` 里插件 `source` 当前是 `"./."`（本地安装用），发布 GitHub 前改回真实仓库 URL。
+- **已发布**：`marketplace.json` 里插件 `source` 已是真实仓库 URL，可直接通过 GitHub marketplace 安装。
 
 ---
 

@@ -8,6 +8,9 @@ build/
 .env.local
 *.pem
 
+# 会话存档（防止误提交任何 jsonl 转储）
+*.jsonl
+
 # 日志
 *.log
 npm-debug.log*

@@ -30,8 +30,8 @@
    - `scripts/transcript-dump.mjs`、`scripts/tag-session.mjs`、`scripts/classify-session.mjs`、`scripts/on-session-end.mjs`
    - `hooks/hooks.json`（SessionEnd 钩子：会话结束自动按内容打标签）
 2. 检查 `.claude-plugin/marketplace.json` 里插件 `source`：
-   - **本地安装用**：`"source": "./."`（相对 marketplace 根目录）
-   - 若用户要发布 GitHub，则改回真实仓库 URL（如 `https://github.com/produce/claude-code-sync.git`），并提醒用户"先发布再安装"。
+   - **已发布的仓库**：`"source": "https://github.com/produce123/claude-code-sync.git"`，用户可直接经 GitHub marketplace 安装。
+   - **本地开发副本**：若用户要纯本地安装（改源码 / 断网），把 `source` 临时改回 `"./."`，装完可改回。
 3. 记录本仓库的**绝对路径**（Windows 用正斜杠，如 `C:/Users/xxx/claude-code-sync`）。
 
 ---

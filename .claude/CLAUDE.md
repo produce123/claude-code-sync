@@ -65,6 +65,6 @@ node scripts/transcript-dump.mjs <sessionId> --max-chars 20000
 
 ## 状态与发布计划
 
-- **已本地安装**：注册为本机 marketplace 并安装于 user 作用域（`claude plugin marketplace add <本仓库> --scope user` + `claude plugin install claude-code-sync@claude-code-sync --scope user`），`/同步` `/sync` 全项目可用。
-- **发布 GitHub 前**：把 `.claude-plugin/marketplace.json` 里插件 `source` 从 `"./."`（本地安装用）改回真实仓库 URL（如 `https://github.com/produce/claude-code-sync.git`）。
-- v1 = 本机会话继承（已含标签归档）；v2 = 跨机器/远端同步（happy 托管拉取）。
+- **已发布 GitHub**：`github.com/produce123/claude-code-sync`（public，MIT）。`.claude-plugin/marketplace.json` 的插件 `source` 已是真实仓库 URL，其他用户可直接 `claude plugin marketplace add produce123/claude-code-sync` 安装。本机开发若想用本地目录安装，可临时把 `source` 改回 `"./."`。
+- **本机使用**：已注册本机 marketplace 并安装于 user 作用域（`claude plugin marketplace add <本仓库> --scope user` + `claude plugin install claude-code-sync@claude-code-sync --scope user`），`/同步` `/sync` 全项目可用。
+- v0.3 = 本机会话继承（自动标签分类 + 手动优先）；v2 = 跨机器/远端同步（happy 托管拉取）。
