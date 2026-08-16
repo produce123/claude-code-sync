@@ -20,3 +20,6 @@ npm-debug.log*
 Thumbs.db
 .idea/
 *.swp
+
+# Claude Code 本机 hook 配置
+.claude/settings.local.json
