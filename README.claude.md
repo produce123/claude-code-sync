@@ -27,7 +27,8 @@
    - `.claude-plugin/plugin.json`
    - `.claude-plugin/marketplace.json`
    - `commands/sync.md`、`commands/同步.md`
-   - `scripts/transcript-dump.mjs`、`scripts/tag-session.mjs`
+   - `scripts/transcript-dump.mjs`、`scripts/tag-session.mjs`、`scripts/classify-session.mjs`、`scripts/on-session-end.mjs`
+   - `hooks/hooks.json`（SessionEnd 钩子：会话结束自动按内容打标签）
 2. 检查 `.claude-plugin/marketplace.json` 里插件 `source`：
    - **本地安装用**：`"source": "./."`（相对 marketplace 根目录）
    - 若用户要发布 GitHub，则改回真实仓库 URL（如 `https://github.com/produce/claude-code-sync.git`），并提醒用户"先发布再安装"。
@@ -89,22 +90,24 @@ claude plugin install claude-code-sync@claude-code-sync -s user -y
 可用 `diff -r` 对比仓库与缓存目录确认同步一致：
 
 ```bash
-diff -r "<本仓库绝对路径>/scripts" "$HOME/.claude/plugins/cache/claude-code-sync/claude-code-sync/0.1.0/scripts"
+diff -r "<本仓库绝对路径>/scripts" "$HOME/.claude/plugins/cache/claude-code-sync/claude-code-sync/0.3.0/scripts"
 ```
 
 ---
 
 ## 可选：配置进多项目工作台（工作站模式）
 
-若本仓库位于一个多项目工作台根目录（如 `WorkSpace/`），用户希望"进入项目"时自动给会话打标签，则修改**工作台根目录的 `.claude/CLAUDE.md`**，在「进入 / 退出项目」一节加入：
+**v0.3 起默认无需配置**：插件的 SessionEnd 钩子（`hooks/hooks.json`）会在会话结束时按内容自动识别所属子项目并打标签（`scripts/classify-session.mjs` 路径证据 + 提及证据，闲聊归根）。若用户希望对「进入 / 退出」表达明确意图（手动标签优先、不被自动分类覆盖），可修改**工作台根目录的 `.claude/CLAUDE.md`**，在「进入 / 退出项目」一节加入：
 
 ```markdown
 用户说"进入 <项目>"时，同时执行：
 node "<本仓库绝对路径>/scripts/tag-session.mjs" --set <项目名>
 
 用户说"回到工作台 / 退出项目"时，执行：
-node "<本仓库绝对路径>/scripts/tag-session.mjs" --set "workspace-root"
+node "<本仓库绝对路径>/scripts/tag-session.mjs" --clear
 ```
+
+（`--clear` 清除手动标签，交还会话结束时的自动分类判定。）
 
 并说明 `/同步` 已由本插件提供（见该工作台根 CLAUDE.md 的「会话同步」说明）。
 
