@@ -1,82 +1,226 @@
-# claude-code-sync
+# 🗂️ claude-code-sync
 
-Claude Code 多端会话同步工具 —— 把历史会话记录（happy 托管 / VSCode 扩展 / 终端 CLI）无缝续接到当前对话，支持跨端继承。
+> **Claude Code 多端会话同步工具** —— 把历史会话（happy 托管 / VSCode 扩展 / 终端 CLI）无缝续接到当前对话，跨端、跨项目继承。
 
-**形态**：command 项目（`.claude/commands/` 斜杠命令 + 只读 Node 脚本），不是 skill，不是 MCP。
+![Version](https://img.shields.io/badge/version-0.1.0-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Read-only](https://img.shields.io/badge/read--only-对存档✓-important)
+![Type](https://img.shields.io/badge/type-command插件-lightgrey)
 
-## 功能
+---
 
-- `/同步`（中文）与 `/sync`（英文）两个斜杠命令，效果完全相同
-- 列出某项目的全部历史会话：`会话ID | 来源端 | 时间 | 大小 | 首条消息`
-- 选择后**只读**提取对话内容，压缩继承最近上下文
-- 省 token 设计：先列标题 → 等用户选 → 才读正文（`--last` / `--max-chars` 截断）
-- 全程只读，绝不修改任何原始存档
+## 📌 这个工具解决什么问题
 
-## 安装
+**场景**：你在终端 / VSCode / 手机上用 Claude Code 干了三天活，换了个会话、换了台设备——之前的进度"没了"。上下文是全新的，Claude 不记得上次做到哪。
 
-**已准备好插件打包结构**（`.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json`），尚未发布 GitHub，`marketplace.json` 里的 `source` 是待填的仓库地址占位。发布后：
+**事实**：Claude Code 其实把每一次会话都**完整记录在本机**：
+
+```
+~/.claude/projects/<项目目录脱敏名>/<会话ID>.jsonl
+```
+
+**痛点**：这些记录散落在各项目、混存在工作台根存档、还有 happy 托管的会话——没有人把它们"翻出来"续接。
+
+**claude-code-sync** 就是那把钥匙：一条 `/同步` 命令，把任何一段历史会话拉进当前对话，让 Claude **接着上次继续**。
+
+---
+
+## ✨ 功能特性
+
+| 特性 | 说明 |
+|------|------|
+| 🈶 `/同步` + `/sync` | 中文 / 英文双命令，效果完全相同 |
+| 🗂️ **按项目归档** | 工作站模式下按「进入项目」打的标签，按子项目 / 根项目列出会话 |
+| 🔄 **跨端继承** | happy 托管（手机 / 终端）↔ VSCode 扩展 ↔ CLI，全部支持 |
+| 🪙 **省 token 设计** | 先问作用域 → 只列标题 → 选中才读 → 压缩继承，绝不白读 |
+| 🔒 **全程只读** | 绝不修改任何会话存档（唯一可写的是工具自己的标签库）|
+| ✂️ **自动截断** | `--last N` / `--max-chars N`，1.9MB 大存档也不爆上下文 |
+
+---
+
+## 🔧 如何工作
+
+### 1. 会话记录从哪来
+
+Claude Code 每次对话都会把完整消息流追加写入一个文件：
+
+```
+~/.claude/projects/<sanitized-cwd>/<会话ID>.jsonl
+```
+
+- 每个**项目目录**一个文件夹，路径做了脱敏（全小写、`:`/`\` → `-`）
+- 每次**会话**一个 `.jsonl`，一行一条消息
+- happy 托管、VSCode、终端 CLI 全都落在这，靠 `entrypoint` 字段区分来源端
+
+### 2. 四件套怎么协作
+
+```
+用户敲 /同步 或 /sync
+        │
+        ▼
+┌─────────────────────────────┐
+│ commands/sync.md  指挥剧本  │   Claude 读到这段 markdown，
+│ （流程 + 硬约束 + 省token） │   按剧本一步步执行
+└──────────────┬──────────────┘
+               ▼
+┌─────────────────────────────┐
+│ scripts/transcript-dump.mjs │  只读解析 jsonl
+│ scripts/tag-session.mjs     │  项目标签管理
+└──────────────┬──────────────┘
+               ▼
+        ~/.claude/projects/    ← 数据源（只读）
+        ~/.claude/sync-tags.json ← 标签库（工具自有）
+```
+
+- `commands/` = **大脑的剧本**（markdown，告诉 Claude 怎么做）
+- `scripts/` = **干活的手**（node 脚本，真正去读文件）
+- 命令文件用 `${CLAUDE_PLUGIN_ROOT}` 定位自己的脚本，安装态 / 仓库态都可用
+
+### 3. 项目标签机制（工作站模式的关键设计）
+
+> 从工作站根目录（如 `WorkSpace`）启动 Claude Code 时，**所有子项目的会话都混存在根存档**；"进入子项目"只是概念切换、物理 cwd 不变，所以按目录归档无法区分归属。
+
+解决方式：**标签归档**。
+
+```
+"进入 snake-game"  ──►  给当前会话打标签（tag-session.mjs --set snake-game）
+"回到工作台"      ──►  标签打回 workspace-root
+                          │
+                          ▼
+                /同步 先问作用域：哪个子项目 / 根项目？
+                          │
+                          ▼
+                按标签列出该项目的全部历史会话
+```
+
+标签存 `~/.claude/sync-tags.json`（工具**自有数据**），与只读的会话存档**完全分离**——打标签不碰任何原始文件。
+
+### 4. 运行时完整流程
+
+```
+第1步  问作用域   tag-session.mjs --projects     → 列出已打标签的子项目
+第2步  列标题     transcript-dump.mjs --list --tag <项目名>   （只读标题，不读正文）
+第3步  用户选     给会话ID 或 列表序号
+第4步  压缩读取   --meta → --last 40 / --max-chars 20000      （自动定位存档）
+第5步  无缝续接   概括上次进展，以"接着上次继续"推进
+```
+
+---
+
+## 📦 安装
+
+### 方式 A：作为插件安装（推荐）
 
 ```bash
+# 从 GitHub marketplace 安装（发布后）
 /plugin marketplace add produce/claude-code-sync
 /plugin install claude-code-sync@claude-code-sync
 ```
 
-**本地直接使用（无需安装）**：从任意项目根目录运行脚本：
+### 方式 B：本地目录安装（开发 / 未发布时）
 
 ```bash
-node <claude-code-sync路径>/scripts/transcript-dump.mjs --list
+claude plugin marketplace add "C:/你的路径/claude-code-sync" --scope user
+claude plugin install claude-code-sync@claude-code-sync --scope user
 ```
 
-命令文件（`commands/`）在插件安装态用 `${CLAUDE_PLUGIN_ROOT}/scripts/transcript-dump.mjs` 定位脚本，仓库内直接使用时自动回退到 `scripts/transcript-dump.mjs`。
+> ⚠️ 本地安装是**复制到缓存**（`~/.claude/plugins/cache/`），改了源码需重装刷新：
+> ```bash
+> claude plugin uninstall claude-code-sync@claude-code-sync -s user -y
+> claude plugin install claude-code-sync@claude-code-sync -s user -y
+> ```
+> 新命令在**下一个新会话**生效。
 
-## 用法
+### 方式 C：复制项目 + 让 Claude Code 自动配置（零手动）
+
+复制本仓库到任意位置，进入目录启动 Claude Code，对它说：
+
+> **"按 README.claude.md 自动配置这个插件"**
+
+它会自己完成校验、注册 marketplace、安装、验证。详见 [README.claude.md](README.claude.md)。
+
+### 不装插件直接用
 
 ```bash
-# 列出当前项目所有会话（只列标题，不读正文）
+node <本仓库路径>/scripts/transcript-dump.mjs --list
+node <本仓库路径>/scripts/tag-session.mjs --projects
+```
+
+---
+
+## 🚀 使用
+
+### 命令用法
+
+```bash
+# 列出当前项目所有会话（只列标题）
 node scripts/transcript-dump.mjs --list
 
-# 列出指定项目目录的会话
-node scripts/transcript-dump.mjs --list --project C:\Users\alice\Desktop\Inkos
+# 按项目标签列出会话（工作站模式）
+node scripts/transcript-dump.mjs --list --tag <项目名>
 
-# 读取某会话元信息（消息数 / 时间 / 大小）
-node scripts/transcript-dump.mjs <sessionId> --meta
+# 给当前会话打项目标签 / 列出已打标签的项目
+node scripts/tag-session.mjs --set <项目名>
+node scripts/tag-session.mjs --projects
 
-# 压缩读取最近 40 条
-node scripts/transcript-dump.mjs <sessionId> --last 40
-
-# 截断读取到约 2 万字符
-node scripts/transcript-dump.mjs <sessionId> --max-chars 20000
+# 读取某会话（自动按标签定位存档，无需 --project）
+node scripts/transcript-dump.mjs <会话ID> --meta
+node scripts/transcript-dump.mjs <会话ID> --last 40
+node scripts/transcript-dump.mjs <会话ID> --max-chars 20000
 ```
 
-## 结构
+### 配置进工作站（可选，多项目工作台专用）
+
+在**工作台根目录的 `.claude/CLAUDE.md`** 中加入约定，让"进入项目"自动打标签：
+
+```markdown
+用户说"进入 <项目>"时，同时执行：
+node <本仓库路径>/scripts/tag-session.mjs --set <项目名>
+用户说"回到工作台"时：
+node <本仓库路径>/scripts/tag-session.mjs --set "workspace-root"
+```
+
+这样 `/同步` 就能自动按项目归档你的所有会话。
+
+---
+
+## 🏗️ 项目结构
 
 ```
 claude-code-sync/
 ├─ .claude-plugin/
-│  ├─ plugin.json       ← 插件清单（manifest）
-│  └─ marketplace.json  ← 插件市场清单（发布 GitHub 用）
+│  ├─ plugin.json        ← 插件清单（manifest）
+│  └─ marketplace.json   ← 插件市场清单（发布 GitHub 用）
 ├─ commands/
-│  ├─ 同步.md        ← /同步 命令入口（交互流程，中文别名）
-│  └─ sync.md        ← /sync 命令入口（英文主命令）
+│  ├─ 同步.md            ← /同步 命令入口（中文别名）
+│  └─ sync.md            ← /sync 命令入口（英文主命令）
 ├─ scripts/
-│  └─ transcript-dump.mjs   ← 核心工具（只读解析会话存档）
-└─ .claude/
-   └─ CLAUDE.md      ← 项目提示词
+│  ├─ transcript-dump.mjs ← 核心工具（只读解析会话存档）
+│  └─ tag-session.mjs     ← 项目标签管理（唯一会写文件）
+├─ .claude/CLAUDE.md      ← 项目提示词（开发约定）
+├─ README.md              ← 用户手册（本文件）
+├─ README.claude.md       ← Claude Code 自动配置指引
+└─ package.json
 ```
 
-## 原理
+---
 
-Claude Code 把每个项目的会话以 `jsonl` 追加存储于 `~/.claude/projects/<sanitized-cwd>/`。`transcript-dump.mjs` 按当前工作目录（或 `--project` 指定）解析该目录，提取用户/助手消息。来源端按 `entrypoint` 字段判定：`claude-vscode`=VSCode、`remote_mobile`/`mobile`/`cli`/`remote_cli`=happy。
+## 🔒 硬性约束（设计底线）
 
-sanitized 规则：全小写、非字母数字替换为 `-`（例：`C:\Users\alice\Desktop\Inkos` → `c--users-alice-desktop-inkos`）。
+- **存档只读**：绝不写入 / 修改 / 删除 `~/.claude/projects/` 下任何 `.jsonl`，也绝不改动 `~/.happy/` 下的任何文件（sessions.json、密钥、日志等）。
+- **唯一可写文件**：`~/.claude/sync-tags.json` —— 工具自有标签库，仅 `tag-session.mjs --set` 写入。
+- **续接 ≠ 修改**：`/同步` 的结果是"当前会话获得历史认知"，不修改原存档；不透露 happy 存档中的加密密钥或敏感元数据。
 
-## 路线图
+---
 
-- **v1（当前）**：本机会话继承 —— 读取本机 `~/.claude/projects/` 缓存，跨端（happy/VSCode/CLI）与同端继承
-- **v2（规划）**：跨机器/远端同步 —— 从 happy 托管拉取远端会话，需网络服务
-- 待用户验货后：打包为 Claude Code 插件（`marketplace.json`）发布到 GitHub
+## 🗺️ 路线图
 
-## 硬性约束
+- **v1（当前）**：本机会话继承 —— 读取本机 `~/.claude/projects/` 缓存，跨端（happy/VSCode/CLI）与同端继承；已含工作站标签归档。
+- **v2（规划）**：跨机器 / 远端同步 —— 从 happy 托管拉取远端会话，需网络服务。
+- **发布待办**：`marketplace.json` 里插件 `source` 当前是 `"./."`（本地安装用），发布 GitHub 前改回真实仓库 URL。
 
-- **全程只读**：绝不写入/修改/删除 `~/.claude/projects/` 下任何 jsonl，也绝不改动 `~/.happy/` 下任何文件（sessions.json、密钥、日志等）
-- 续接是"当前会话获得历史认知"，不是修改原存档；不透露 happy 存档中的加密密钥或敏感元数据
+---
+
+## 📄 许可证
+
+MIT © produce

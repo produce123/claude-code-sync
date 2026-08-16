@@ -12,7 +12,7 @@
       "author": {
         "name": "produce"
       },
-      "source": "https://github.com/produce/claude-code-sync.git"
+      "source": "./."
     }
   ]
 }

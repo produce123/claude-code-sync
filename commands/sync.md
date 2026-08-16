@@ -1,45 +1,69 @@
 ---
-description: Sync happy/VSCode sessions — list titles first, read chosen one compressed (token-efficient). Same as /同步.
+description: Sync sessions by project tag (sub-projects / workspace root) — list titles first, read chosen one compressed. Same as /同步.
 argument-hint: [会话ID 或 列表序号]
-allowed-tools: Bash(node:${CLAUDE_PLUGIN_ROOT}/scripts/transcript-dump.mjs:*), Bash(node:scripts/transcript-dump.mjs:*)
+allowed-tools: Bash(node:${CLAUDE_PLUGIN_ROOT}/scripts/transcript-dump.mjs:*), Bash(node:scripts/transcript-dump.mjs:*), Bash(node:${CLAUDE_PLUGIN_ROOT}/scripts/tag-session.mjs:*), Bash(node:scripts/tag-session.mjs:*)
 ---
 
-执行「会话同步」流程（与 `/同步` 完全相同）。目标：把历史 Claude Code 会话记录（happy 托管 / VSCode 扩展 / 终端 CLI）拉进当前对话，无缝续接。
+Execute the session-sync flow (identical to /同步). Goal: pull historical Claude Code sessions (happy hosted / VSCode extension / terminal CLI) into the current conversation and continue seamlessly.
 
-## Script path (resolve once, reuse below)
+## Script paths (resolve once, reuse below)
 
-If `$CLAUDE_PLUGIN_ROOT` is set (plugin-installed) → script is `${CLAUDE_PLUGIN_ROOT}/scripts/transcript-dump.mjs`
-Otherwise (running inside the repo) → script is `scripts/transcript-dump.mjs`
-In the steps below, `<script>` refers to that path.
+If `$CLAUDE_PLUGIN_ROOT` is set (plugin-installed) → scripts are `${CLAUDE_PLUGIN_ROOT}/scripts/transcript-dump.mjs` and `${CLAUDE_PLUGIN_ROOT}/scripts/tag-session.mjs`
+Otherwise (running inside the repo) → scripts are `scripts/transcript-dump.mjs` and `scripts/tag-session.mjs`
+In the steps below, `<script>` refers to the transcript-dump path; `<tag-script>` to the tag-session path.
+
+## Project-tag mechanism (important — why it works this way)
+
+When Claude Code is launched from the workstation root, **every session is written into the root project's archive** (`~/.claude/projects/<sanitized-root>/`). "Entering a sub-project" is only a conceptual switch; the physical cwd never changes, so cwd-based archiving can't tell which sub-project a session belongs to.
+
+Solution: **tag-based archiving**. Per the workspace convention, saying "enter <project>" tags the current session (`tag-session.mjs --set <name>`, writes `~/.claude/sync-tags.json`). `/sync` then archives sessions by tag:
+
+- Tagged sessions → belong to their sub-project
+- Untagged/old sessions → belong to "workspace root / untagged"
+
+The tag store is the tool's **own data** (written on tag), fully separate from the read-only session archives.
+
+## Scope
+
+`/sync` by default looks at the archive of the **current working directory's project**; but in workstation mode the real target is often not the physical cwd but the conceptually-entered sub-project — so step 1 asks for the scope.
 
 ## Key design (token-efficient)
 
-- **List titles first, read content later**: step 1 outputs only session titles (source + time + size + first-message summary), **reads no session content**. Read only after the user picks a target.
+- **Ask scope first, list titles second, read content last**: step 1 only asks which project; step 2 outputs only session titles (tag + source + time + size + first-message summary), **reads no session content**. Read only after the user picks a target.
 - **Compressed read**: use `--last` (last N messages) or `--max-chars` (character truncation) to keep the most recent context, never read the whole file.
 
 ## Flow
 
-1. **List all sessions** (titles only, no content):
+1. **Ask scope** (which project to sync):
    ```
-   node <script> --list
+   node <tag-script> --projects
    ```
-   Output: `会话ID | 来源端 | 时间 | 大小 | 标题`, sorted by time desc.
-   - Source markers: `happy` = happy hosted / `vscode` = VSCode extension / `other` = other
-   - Supports both cross-end (happy ← → vscode) and same-end (happy ← happy) inheritance.
-   - To target another project, add `--project <path>`.
+   Lists tagged sub-projects. Present the selectable scopes:
+   - Each sub-project (`snake-game` / `Inkos` / `claude-code-sync` …, from the tag store)
+   - "Workspace root" = all sessions (including untagged old ones)
+   Ask which one. If the tag store is empty, skip the prompt and go straight to step 2 listing the current project's archive.
 
-2. **User picks**: session ID (UUID) or a list index number.
+2. **List session titles** (titles only, no content):
+   - Sub-project chosen → `node <script> --list --tag <name>`
+   - Root chosen → `node <script> --list` (defaults to cwd archive; that's the root in workstation mode) or `--project <path>`
+   Output: `会话ID | 标签 | 来源端 | 时间 | 大小 | 标题`, sorted by time desc.
+   - Source markers: `happy` = happy hosted / `vscode` = VSCode extension / `other` = other.
+   - Supports both cross-end (happy ← → vscode) and same-end inheritance.
 
-3. **Read-only read of the chosen session**:
+3. **User picks**: a session ID (UUID) or a list index number.
+
+4. **Read-only read of the chosen session**:
    - Meta first: `node <script> <会话ID> --meta`
    - Then extract: `node <script> <会话ID> --last 40` or `--max-chars 20000`
+   - **Archive auto-resolved**: the script looks up the tag store to locate the session's archive — no manual `--project` needed.
    - Keep most recent context; do not read the whole file. Only batch `--last 200` if the user explicitly asks.
 
-4. **Seamless continuation**: confirm "已同步会话 <会话ID>（来源：happy/vscode，共 N 条消息）", summarize prior progress and project state, and continue in a "picking up where we left off" tone.
+5. **Seamless continuation**: confirm "已同步会话 <会话ID>（来源：happy/vscode，属于 <项目>，共 N 条消息）", summarize prior progress and project state, and continue in a "picking up where we left off" tone. Verify project file state with tools if needed.
 
 ## Hard constraints
 
-- **Read-only throughout**: never write/modify/delete any jsonl under `~/.claude/projects/`, and never touch anything under `~/.happy/` (sessions.json, keys, logs). These are happy's source files.
-- No persistence: the result is "this conversation gains full historical context", not a modification of the original archive.
+- **Read-only rule unchanged**: never write/modify/delete any jsonl under `~/.claude/projects/`, and never touch anything under `~/.happy/` (sessions.json, keys, logs).
+- **Tag-store exception**: `~/.claude/sync-tags.json` is the tool's **own data**; only `tag-session.mjs --set` writes it. Apart from that, this command persists nothing.
+- The result is "this conversation gains full historical context", not a modification of the original archive.
 - Never expose encrypted keys or sensitive metadata from happy archives.
-- **Token awareness**: never read session content during `--list` unless asked; default to truncation when reading.
+- **Token awareness**: never read session content during listing unless asked; default to truncation when reading.
