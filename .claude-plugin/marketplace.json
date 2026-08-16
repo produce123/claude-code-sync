@@ -1,0 +1,18 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "claude-code-sync",
+  "description": "Claude Code 多端会话同步插件市场",
+  "owner": {
+    "name": "produce"
+  },
+  "plugins": [
+    {
+      "name": "claude-code-sync",
+      "description": "多端会话同步 — /同步 /sync 命令：把历史会话（happy/VSCode/CLI）无缝续接到当前对话",
+      "author": {
+        "name": "produce"
+      },
+      "source": "https://github.com/produce/claude-code-sync.git"
+    }
+  ]
+}
